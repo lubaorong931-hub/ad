@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smiling Garden - 华丽转生版</title>
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background-color: #000; }
+        video { position: absolute; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); z-index: 1; opacity: 0.6; }
+        canvas { position: absolute; top: 0; left: 0; z-index: 2; pointer-events: none; }
+        #ui-layer { position: absolute; top: 20px; left: 20px; z-index: 10; background: rgba(0,0,0,0.75); padding: 18px; border-radius: 15px; color: white; font-family: 'Segoe UI', system-ui, sans-serif; backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,0.15); box-shadow: 0 8px 32px rgba(0,0,0,0.5); }
+        .loading-overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: #050505; display: flex; flex-direction: column; justify-content: center; align-items: center; z-index: 100; color: white; }
+        .spinner { width: 40px; height: 40px; border: 3px solid rgba(255,255,255,0.3); border-radius: 50%; border-top-color: #FFEB3B; animation: spin 1s ease-in-out infinite; margin-bottom: 20px; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+
+    <div class="loading-overlay" id="loading">
+        <div class="spinner"></div>
+        <div style="letter-spacing: 2px; font-weight: 300;">正在编织生命奇迹...</div>
+    </div>
+
+    <div id="container">
+        <video id="webcam" autoplay playsinline></video>
+        <canvas id="gardenCanvas"></canvas>
+        <div id="ui-layer">
+            <div style="font-weight: bold; color: #FFEB3B; font-size: 18px; margin-bottom: 8px;">华丽转生艺术花园</div>
+            <div style="font-size: 12px; line-height: 1.6; opacity: 0.9;">
+                😊 **微笑**：喷射种子盛开花卉<br>
+                🕺 **大幅晃动身体**：惊起 **华丽彩蝶**<br>
+                ☝️ **食指触碰**：点蝶成花 / 花变爱心<br>
+                👐 **双手张开**：花丛向两边避开
+            </div>
+        </div>
+    </div>
+
+    <script type="module">
+        import { FaceLandmarker, HandLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3";
+
+        const video = document.getElementById('webcam');
+        const canvas = document.getElementById('gardenCanvas');
+        const ctx = canvas.getContext('2d');
+        const loading = document.getElementById('loading');
+
+        let faceLandmarker, handLandmarker;
+        let width, height, daisies = [], seeds = [], butterflies = [];
+        let lastSmileTime = 0;
+        let lastSwayTime = 0;
+        
+        // 扩展状态以支持双手
+        let state = { 
+            hands: [], // 存储多只手的位置
+            body: { x: 0.5, vx: 0, lastX: 0.5 } 
+        };
+
+        const FLOWER_TYPES = [
+            { name: 'Dahlia', petals: 24, palette: ['#FF4081', '#F50057', '#C51162'] },
+            { name: 'Star', petals: 5, palette: ['#00E5FF', '#00B8D4', '#0097A7'] },
+            { name: 'Tulip', petals: 3, palette: ['#FFD600', '#FFAB00', '#FF8F00'] },
+            { name: 'Daisy', petals: 12, palette: ['#FFFFFF', '#F5F5F5', '#E0E0E0'] },
+            { name: 'Lily', petals: 6, palette: ['#B39DDB', '#9575CD', '#7E57C2'] }
+        ];
+
+        const BUTTERFLY_PALETTES = [
+            { main: '#FFEB3B', accent: '#FF9100', pattern: '#000000' },
+            { main: '#7C4DFF', accent: '#E040FB', pattern: '#FFFFFF' },
+            { main: '#00E676', accent: '#1DE9B6', pattern: '#1a237e' },
+            { main: '#FF5252', accent: '#FF1744', pattern: '#FBC02D' },
+            { main: '#40C4FF', accent: '#00B0FF', pattern: '#FFFFFF' }
+        ];
+
+        async function init() {
+            const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm");
+            faceLandmarker = await FaceLandmarker.createFromOptions(vision, {
+                baseOptions: { modelAssetPath: `https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task`, delegate: "GPU" },
+                outputFaceBlendshapes: true, runningMode: "VIDEO", numFaces: 1
+            });
+            handLandmarker = await HandLandmarker.createFromOptions(vision, {
+                baseOptions: { modelAssetPath: `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`, delegate: "GPU" },
+                runningMode: "VIDEO", numHands: 2 // 支持识别双手
+            });
+            loading.style.display = 'none';
+            navigator.mediaDevices.getUserMedia({ video: true }).then(s => { 
+                video.srcObject = s; 
+                video.onloadedmetadata = () => { video.play(); resize(); animate(); }; 
+            });
+        }
+
+        function resize() { width = canvas.width = window.innerWidth; height = canvas.height = window.innerHeight; }
+        window.addEventListener('resize', resize);
+
+        class Butterfly {
+            constructor() {
+                const side = Math.floor(Math.random() * 4);
+                if(side === 0) { this.x = -50; this.y = Math.random() * height; }
+                else if(side === 1) { this.x = width + 50; this.y = Math.random() * height; }
+                else if(side === 2) { this.x = Math.random() * width; this.y = -50; }
+                else { this.x = Math.random() * width; this.y = height + 50; }
+
+                this.palette = BUTTERFLY_PALETTES[Math.floor(Math.random() * BUTTERFLY_PALETTES.length)];
+                this.size = 12 + Math.random() * 8;
+                this.vx = (Math.random() - 0.5) * 6;
+                this.vy = (Math.random() - 0.5) * 6;
+                this.angle = 0;
+                this.wingPhase = Math.random() * Math.PI * 2;
+                this.life = 1.0;
+                this.dead = false;
+                this.noiseSeed = Math.random() * 1000;
+                this.particles = [];
+            }
+
+            update() {
+                if(this.dead) return;
+
+                // 蝴蝶与手部的交互（点化）
+                state.hands.forEach(h => {
+                    const dx = h.indexTip.x - this.x;
+                    const dy = h.indexTip.y - this.y;
+                    const dist = Math.hypot(dx, dy);
+                    
+                    if (dist < 35) {
+                        this.dead = true;
+                        seeds.push(new Seed(this.x, this.y, (Math.random()-0.5)*5, 2));
+                        return;
+                    }
+                    if(dist < 300) { this.vx += dx / 1000; this.vy += dy / 1000; }
+                });
+
+                this.vx += Math.sin(Date.now() * 0.003 + this.noiseSeed) * 0.3;
+                this.vy += Math.cos(Date.now() * 0.002 + this.noiseSeed) * 0.3;
+                
+                const speed = Math.hypot(this.vx, this.vy);
+                if(speed > 6) { this.vx *= 0.92; this.vy *= 0.92; }
+
+                this.x += this.vx;
+                this.y += this.vy;
+                this.wingPhase += 0.25 + (speed * 0.05);
+                this.angle = Math.atan2(this.vy, this.vx);
+
+                if(Math.random() > 0.6) {
+                    this.particles.push({x: this.x, y: this.y, l: 1.0, r: Math.random()*2});
+                }
+                this.particles.forEach(p => p.l -= 0.02);
+                this.particles = this.particles.filter(p => p.l > 0);
+
+                if(this.x < -150 || this.x > width + 150 || this.y < -150 || this.y > height + 150) {
+                    this.life -= 0.005;
+                }
+            }
+
+            draw() {
+                if(this.dead) return;
+                this.particles.forEach(p => {
+                    ctx.fillStyle = this.palette.main;
+                    ctx.globalAlpha = p.l * 0.5;
+                    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI*2); ctx.fill();
+                });
+
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                ctx.rotate(this.angle);
+                ctx.globalAlpha = Math.max(0, this.life);
+                const flap = Math.sin(this.wingPhase);
+                const wingS = this.size;
+                ctx.strokeStyle = '#FFF';
+                ctx.lineWidth = 1;
+                ctx.beginPath(); ctx.moveTo(wingS*0.5, 0); ctx.quadraticCurveTo(wingS, -5, wingS*1.2, -8); ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(wingS*0.5, 0); ctx.quadraticCurveTo(wingS, 5, wingS*1.2, 8); ctx.stroke();
+
+                const drawWing = (ox, oy, w, h, ang, isFront) => {
+                    ctx.save();
+                    ctx.translate(ox, oy);
+                    ctx.rotate(ang * flap);
+                    const grad = ctx.createRadialGradient(0,0,0, 0,0, w);
+                    grad.addColorStop(0, this.palette.main);
+                    grad.addColorStop(1, this.palette.accent);
+                    ctx.fillStyle = grad;
+                    ctx.beginPath();
+                    if(isFront) {
+                        ctx.moveTo(0,0); ctx.bezierCurveTo(w*0.5, -h, w, -h*0.5, w, 0); ctx.bezierCurveTo(w, h*0.2, w*0.5, h*0.2, 0, 0);
+                    } else {
+                        ctx.moveTo(0,0); ctx.bezierCurveTo(w*0.3, h*0.8, w, h*0.8, w, 0); ctx.bezierCurveTo(w, -h*0.2, w*0.5, -h*0.2, 0, 0);
+                    }
+                    ctx.fill();
+                    ctx.strokeStyle = this.palette.pattern; ctx.globalAlpha = 0.3; ctx.lineWidth = 1; ctx.stroke();
+                    ctx.fillStyle = "#FFF"; ctx.beginPath(); ctx.arc(w*0.7, -h*0.2 * (isFront?1:-1), 2, 0, Math.PI*2); ctx.fill();
+                    ctx.restore();
+                }
+                drawWing(2, 2, wingS, wingS*0.8, 0.4, true);
+                drawWing(0, 2, wingS*0.8, wingS*0.7, 0.2, false);
+                drawWing(2, -2, wingS, wingS*0.8, -0.4, true);
+                drawWing(0, -2, wingS*0.8, wingS*0.7, -0.2, false);
+                ctx.fillStyle = '#111'; ctx.globalAlpha = 1; ctx.beginPath(); ctx.ellipse(0, 0, wingS*0.6, 2, 0, 0, Math.PI*2); ctx.fill();
+                ctx.restore();
+                ctx.globalAlpha = 1;
+            }
+        }
+
+        class Seed {
+            constructor(x, y, vx, vy) {
+                this.x = x; this.y = y; this.vx = vx; this.vy = vy;
+                this.g = y + 50 + Math.random() * (height * 0.4);
+                if (this.g > height - 10) this.g = height - 10 - Math.random()*20;
+                this.done = false;
+            }
+            update() { this.vy += 0.5; this.x += this.vx; this.y += this.vy; if (this.y >= this.g) this.done = true; }
+            draw() { ctx.fillStyle = '#FFF176'; ctx.beginPath(); ctx.arc(this.x, this.y, 4, 0, Math.PI * 2); ctx.fill(); }
+        }
+
+        class Flower {
+            constructor(x, y) {
+                this.baseX = x; this.y = y;
+                this.x = x;
+                this.config = FLOWER_TYPES[Math.floor(Math.random() * FLOWER_TYPES.length)];
+                this.h = 100 + Math.random() * 200;
+                this.size = 10 + Math.random() * 20;
+                this.angle = 0;
+                this.lookAngle = -Math.PI / 2;
+                this.isHeart = false;
+                this.morph = 0;
+                this.spawnTime = Date.now();
+                this.randomOffset = Math.random() * 1000;
+                this.flexibility = 0.05 + Math.random() * 0.1;
+                this.partingOffset = 0; // 手部拨开引起的位移
+            }
+            update() {
+                // 1. 身体晃动的基础摇摆
+                const bodyOffset = (state.body.x - 0.5) * 2;
+                this.angle += (bodyOffset * (Math.PI / 2.1) - this.angle) * this.flexibility;
+                this.angle += Math.sin(Date.now() * 0.002 + this.randomOffset) * 0.02;
+
+                // 2. 双手张开拨开逻辑
+                let totalParting = 0;
+                if (state.hands.length === 2) {
+                    const h1 = state.hands[0].palm;
+                    const h2 = state.hands[1].palm;
+                    const midX = (h1.x + h2.x) / 2;
+                    const handDist = Math.abs(h1.x - h2.x);
+                    
+                    // 如果手心距离够大，产生避让力
+                    const dx = this.baseX - midX;
+                    const distToCenter = Math.abs(dx);
+                    if (distToCenter < handDist * 0.8) {
+                        const pushForce = (1 - distToCenter / (handDist * 0.8)) * 120;
+                        totalParting = dx > 0 ? pushForce : -pushForce;
+                    }
+                }
+                this.partingOffset += (totalParting - this.partingOffset) * 0.1;
+                this.x = this.baseX + this.partingOffset;
+
+                const curH = this.h * Math.min(1, (Date.now() - this.spawnTime) / 1000);
+                const tx = this.x + Math.sin(this.angle) * curH;
+                const ty = this.y - Math.cos(this.angle) * curH;
+                
+                // 3. 指尖触碰交互
+                if (state.hands.length > 0) {
+                    let nearestHand = null;
+                    let minDist = 9999;
+                    state.hands.forEach(h => {
+                        const d = Math.hypot(h.indexTip.x - tx, h.indexTip.y - ty);
+                        if(d < minDist) { minDist = d; nearestHand = h; }
+                    });
+
+                    if (nearestHand) {
+                        const target = Math.atan2(nearestHand.indexTip.y - ty, nearestHand.indexTip.x - tx);
+                        let diff = target - this.lookAngle;
+                        while (diff < -Math.PI) diff += Math.PI * 2;
+                        while (diff > Math.PI) diff -= Math.PI * 2;
+                        this.lookAngle += diff * 0.15;
+                        
+                        if (minDist < 30) this.isHeart = true;
+                    }
+                } else {
+                    this.lookAngle += (-Math.PI / 2 - this.lookAngle) * 0.05;
+                }
+                if (this.isHeart && this.morph < 1) this.morph += 0.08;
+            }
+            draw() {
+                const grow = Math.min(1, (Date.now() - this.spawnTime) / 1000);
+                const curH = this.h * grow;
+                const tx = this.x + Math.sin(this.angle) * curH;
+                const ty = this.y - Math.cos(this.angle) * curH;
+                ctx.beginPath();
+                ctx.strokeStyle = '#689F38';
+                ctx.lineWidth = 3;
+                ctx.moveTo(this.x, this.y);
+                ctx.quadraticCurveTo(this.x, this.y - curH * 0.5, tx, ty);
+                ctx.stroke();
+                if (grow > 0.7) {
+                    ctx.save(); ctx.translate(tx, ty); ctx.rotate(this.lookAngle + Math.PI / 2);
+                    if (this.morph > 0) { ctx.globalAlpha = this.morph; this.drawHeart(); ctx.globalAlpha = 1 - this.morph; }
+                    if (this.morph < 1) this.drawVarietyPetals();
+                    ctx.restore();
+                }
+            }
+            drawVarietyPetals() {
+                const s = this.size; ctx.fillStyle = this.config.palette[0];
+                for (let i = 0; i < this.config.petals; i++) {
+                    ctx.save(); ctx.rotate((i * Math.PI * 2) / this.config.petals); ctx.beginPath();
+                    switch (this.config.name) {
+                        case 'Dahlia': ctx.ellipse(s, 0, s, s * 0.3, 0, 0, Math.PI * 2); ctx.fillStyle = i % 2 === 0 ? this.config.palette[0] : this.config.palette[1]; break;
+                        case 'Star': ctx.moveTo(0, -2); ctx.lineTo(s * 1.8, 0); ctx.lineTo(0, 2); break;
+                        case 'Tulip': ctx.ellipse(s, -s * 0.2, s, s * 0.5, 0.1, 0, Math.PI * 2); break;
+                        case 'Lily': ctx.bezierCurveTo(s, -s, s * 1.5, 0, 0, 0); break;
+                        default: ctx.ellipse(s, 0, s, s * 0.4, 0, 0, Math.PI * 2);
+                    }
+                    ctx.fill(); ctx.restore();
+                }
+                ctx.beginPath(); ctx.fillStyle = '#FBC02D'; ctx.arc(0, 0, s * 0.25, 0, Math.PI * 2); ctx.fill();
+            }
+            drawHeart() {
+                const s = this.size * 1.4; ctx.fillStyle = "#FF1744"; ctx.beginPath(); ctx.moveTo(0, 0);
+                ctx.bezierCurveTo(-s / 2, -s / 2, -s, s / 3, 0, s); ctx.bezierCurveTo(s, s / 3, s / 2, -s / 2, 0, 0); ctx.fill();
+            }
+        }
+
+        function animate() {
+            ctx.clearRect(0, 0, width, height);
+            const now = performance.now();
+            const fR = faceLandmarker.detectForVideo(video, now);
+            const hR = handLandmarker.detectForVideo(video, now);
+
+            // 面部处理
+            if (fR?.faceLandmarks?.[0]) {
+                const currentBodyX = 1 - fR.faceLandmarks[0][1].x;
+                state.body.vx = (currentBodyX - state.body.lastX) * width;
+                state.body.x = currentBodyX;
+                state.body.lastX = currentBodyX;
+                if(Math.abs(state.body.vx) > 18 && now - lastSwayTime > 1200) {
+                    for(let i=0; i<3; i++) butterflies.push(new Butterfly());
+                    lastSwayTime = now;
+                }
+                const smile = (fR.faceBlendshapes[0].categories.find(c => c.categoryName === "mouthSmileLeft").score + fR.faceBlendshapes[0].categories.find(c => c.categoryName === "mouthSmileRight").score) / 2;
+                if (smile > 0.45 && now - lastSmileTime > 400) {
+                    const m = fR.faceLandmarks[0][13];
+                    const seedX = (1 - m.x) * width;
+                    const seedY = m.y * height;
+                    for (let i = 0; i < 6; i++) seeds.push(new Seed(seedX, seedY, (Math.random() - 0.5) * 25, -5 - Math.random() * 15));
+                    lastSmileTime = now;
+                }
+            }
+
+            // 手部处理 (支持多手)
+            state.hands = [];
+            if (hR?.landmarks) {
+                hR.landmarks.forEach((points, idx) => {
+                    state.hands.push({
+                        indexTip: { x: (1 - points[8].x) * width, y: points[8].y * height },
+                        palm: { x: (1 - points[9].x) * width, y: points[9].y * height }
+                    });
+                });
+            }
+
+            seeds = seeds.filter(s => { 
+                s.update(); s.draw(); 
+                if (s.done) daisies.push(new Flower(s.x, s.y));
+                return !s.done; 
+            });
+            
+            daisies.forEach(d => { d.update(); d.draw(); });
+            butterflies = butterflies.filter(b => { b.update(); b.draw(); return b.life > 0 && !b.dead; });
+
+            if (daisies.length > 200) daisies.splice(0, daisies.length - 200);
+            if (butterflies.length > 25) butterflies.shift();
+            
+            requestAnimationFrame(animate);
+        }
+        init();
+    </script>
+</body>
+</html>
